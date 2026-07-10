@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Canias Plan Kopyalama</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="hero">
+      <div class="brand-mark" aria-hidden="true">CA</div>
+      <div>
+        <p class="eyebrow">CANIAS OTOMASYON</p>
+        <h1>Plan kopyalama, sadeleştirildi.</h1>
+        <p class="subtitle">ANSACTT00 ekranındaki bir planı seçtiğiniz çalışma yerine, istediğiniz kadar güvenle kopyalayın.</p>
+      </div>
+    </header>
+
+    <section class="workspace">
+      <form id="automation-form" class="panel" autocomplete="on">
+        <div class="section-heading">
+          <span class="step">01</span>
+          <div>
+            <h2>Canias bağlantısı</h2>
+            <p>Bilgileriniz doğrudan Canias oturumu için kullanılır.</p>
+          </div>
+        </div>
+
+        <div class="field full">
+          <label for="baseUrl">Canias adresi</label>
+          <input id="baseUrl" name="baseUrl" type="url" required spellcheck="false">
+        </div>
+
+        <div class="field-grid">
+          <div class="field">
+            <label for="username">Kullanıcı adı</label>
+            <input id="username" name="username" autocomplete="username" required>
+          </div>
+          <div class="field">
+            <label for="password">Parola</label>
+            <input id="password" name="password" type="password" autocomplete="current-password">
+            <small id="password-hint">Canias parolanızı girin.</small>
+          </div>
+        </div>
+
+        <label class="check-row">
+          <input id="rememberMe" name="rememberMe" type="checkbox" checked>
+          <span>
+            <strong>Bu tarayıcıda hatırla</strong>
+            <small>Parola, tarayıcı depolamasına yazılmadan şifreli ve HttpOnly çerezde tutulur.</small>
+          </span>
+        </label>
+
+        <div class="divider"></div>
+
+        <div class="section-heading">
+          <span class="step">02</span>
+          <div>
+            <h2>Kopyalama ayarları</h2>
+            <p>Tarih alanları Canias’ın otomatik seçimine bırakılır.</p>
+          </div>
+        </div>
+
+        <fieldset class="location-field">
+          <legend>Çalışma yeri</legend>
+          <div class="segmented">
+            <label>
+              <input type="radio" name="workLocation" value="Office" checked>
+              <span>Ofiste</span>
+            </label>
+            <label>
+              <input type="radio" name="workLocation" value="Remote">
+              <span>Uzaktan</span>
+            </label>
+          </div>
+        </fieldset>
+
+        <div class="field-grid compact">
+          <div class="field">
+            <label for="rowNumber">Kopyalanacak satır</label>
+            <input id="rowNumber" name="rowNumber" type="number" min="1" max="500" value="1" required>
+            <small>ANSACTT00 listesindeki sıra numarası.</small>
+          </div>
+          <div class="field">
+            <label for="copyCount">Kaç kere kopyalansın?</label>
+            <input id="copyCount" name="copyCount" type="number" min="1" max="50" value="1" required>
+            <small>Her kopya sırayla tamamlanır.</small>
+          </div>
+        </div>
+
+        <div id="form-error" class="message error" role="alert" hidden></div>
+
+        <button id="start-button" class="primary" type="submit">
+          <span>Otomasyonu başlat</span>
+          <span aria-hidden="true">→</span>
+        </button>
+      </form>
+
+      <aside class="side-panel">
+        <section class="status-card" aria-live="polite">
+          <div class="status-topline">
+            <span id="status-dot" class="status-dot idle"></span>
+            <span id="status-label">Hazır</span>
+          </div>
+          <h2 id="status-title">Bir plan seçmeye hazırsınız.</h2>
+          <p id="status-message">Ayarları doldurun ve otomasyonu başlatın.</p>
+          <div class="progress-track" aria-hidden="true">
+            <div id="progress-bar" class="progress-bar"></div>
+          </div>
+          <p id="progress-text" class="progress-text">0 / 0</p>
+          <button id="cancel-button" class="secondary" type="button" hidden>İşi iptal et</button>
+        </section>
+
+        <section class="info-card">
+          <h3>Akış nasıl çalışır?</h3>
+          <ol>
+            <li>Canias’a giriş yapar ve ANSACTT00 ekranını açar.</li>
+            <li>Belirttiğiniz plan satırını ve “Plan Kopyala” işlemini seçer.</li>
+            <li>Çalışma yerini ayarlar, onaylar ve her tekrarın bitmesini bekler.</li>
+          </ol>
+        </section>
+
+        <section class="security-note">
+          <span aria-hidden="true">◆</span>
+          <p>Kimlik bilgileriniz loglanmaz ve kaynak repoya kaydedilmez.</p>
+        </section>
+      </aside>
+    </section>
+  </main>
+  <script src="/app.js" defer></script>
+</body>
+</html>

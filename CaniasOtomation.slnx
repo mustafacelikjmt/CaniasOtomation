@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/CaniasOtomation.Web/CaniasOtomation.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CaniasOtomation.Tests/CaniasOtomation.Tests.csproj" />
+  </Folder>
+</Solution>
