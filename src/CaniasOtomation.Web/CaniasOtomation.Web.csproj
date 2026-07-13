@@ -10,4 +10,8 @@
     <PackageReference Include="Microsoft.Playwright" Version="1.61.0" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="CaniasOtomation.Tests" />
+  </ItemGroup>
+
 </Project>

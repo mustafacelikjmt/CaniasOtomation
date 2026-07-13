@@ -1,9 +1,12 @@
 using CaniasOtomation.Web.Contracts;
 using Microsoft.Playwright;
+using System.Text.RegularExpressions;
 
 namespace CaniasOtomation.Web.Automation;
 
-public sealed class CaniasAutomationService(ILogger<CaniasAutomationService> logger)
+public sealed class CaniasAutomationService(
+    ILogger<CaniasAutomationService> logger,
+    IConfiguration configuration)
 {
     private static readonly SemaphoreSlim BrowserInstallLock = new(1, 1);
     private static bool _browserReady;
@@ -18,7 +21,7 @@ public sealed class CaniasAutomationService(ILogger<CaniasAutomationService> log
         using var playwright = await Playwright.CreateAsync();
         await using var browser = await playwright.Chromium.LaunchAsync(new BrowserTypeLaunchOptions
         {
-            Headless = true
+            Headless = configuration.GetValue("Canias:Headless", true)
         });
         await using var context = await browser.NewContextAsync(new BrowserNewContextOptions
         {
@@ -40,14 +43,14 @@ public sealed class CaniasAutomationService(ILogger<CaniasAutomationService> log
 
             await LoginAsync(page, work.Credentials, cancellationToken);
             report(0, "ANSACTT00 ekranı açılıyor");
-            await OpenPlanScreenAsync(page, cancellationToken);
-            await SelectPlanRowAsync(page, work.RowNumber, cancellationToken);
+            var screenPrefix = await OpenPlanScreenAsync(page, cancellationToken);
+            await SelectPlanRowAsync(page, screenPrefix, work.RowNumber, cancellationToken);
 
             for (var copy = 1; copy <= work.CopyCount; copy++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 report(copy - 1, $"{copy}/{work.CopyCount}: Aktivite kopyalama formu açılıyor");
-                await CopyOnceAsync(page, work.WorkLocation, cancellationToken);
+                await CopyOnceAsync(page, screenPrefix, work.WorkLocation, cancellationToken);
                 report(copy, $"{copy}/{work.CopyCount}: Kopyalama tamamlandı");
             }
         }
@@ -59,6 +62,12 @@ public sealed class CaniasAutomationService(ILogger<CaniasAutomationService> log
         {
             throw new CaniasAutomationException(
                 "Canias arayüzünde beklenen alan bulunamadı veya işlem zaman aşımına uğradı.", exception);
+        }
+        catch (TimeoutException exception)
+        {
+            throw new CaniasAutomationException(
+                "Canias arayüzündeki bir işlem zaman aşımına uğradı.",
+                exception);
         }
         finally
         {
@@ -81,50 +90,238 @@ public sealed class CaniasAutomationService(ILogger<CaniasAutomationService> log
         var existingSessionDialog = page.Locator(CaniasSelectors.CopyDialog).Filter(new LocatorFilterOptions
         {
             HasText = "Bu sunucuya zaten bağlısınız"
-        });
+        }).First;
         var existingSessionClose = existingSessionDialog.GetByRole(
             AriaRole.Button,
-            new() { Name = "Close", Exact = true });
-        if (await existingSessionClose.CountAsync() == 1 && await existingSessionClose.IsVisibleAsync())
+            new() { Name = "Close", Exact = true }).First;
+
+        var hasExistingSessionDialog = false;
+        try
+        {
+            await existingSessionClose.WaitForAsync(new LocatorWaitForOptions
+            {
+                State = WaitForSelectorState.Visible,
+                Timeout = 5_000
+            });
+            hasExistingSessionDialog = true;
+        }
+        catch (TimeoutException)
+        {
+            // Başka açık Canias oturumu yoksa bu pencere gösterilmez.
+        }
+
+        if (hasExistingSessionDialog)
+        {
             await existingSessionClose.ClickAsync();
+            await existingSessionDialog.WaitForAsync(new LocatorWaitForOptions
+            {
+                State = WaitForSelectorState.Hidden,
+                Timeout = 10_000
+            });
+        }
 
         cancellationToken.ThrowIfCancellationRequested();
     }
 
-    private static async Task OpenPlanScreenAsync(IPage page, CancellationToken cancellationToken)
+    private static async Task<string> OpenPlanScreenAsync(IPage page, CancellationToken cancellationToken)
     {
-        var copyButton = page.Locator(CaniasSelectors.CopyButton);
-        if (await copyButton.CountAsync() == 0)
+        var copyButtons = page.Locator(CaniasSelectors.CopyButtonCandidates);
+        try
+        {
+            // ANSACTT00 bazı kullanıcılar için girişte otomatik açılıyor.
+            await copyButtons.First.WaitForAsync(new LocatorWaitForOptions
+            {
+                State = WaitForSelectorState.Visible,
+                Timeout = 15_000
+            });
+        }
+        catch (TimeoutException)
         {
             var search = page.GetByRole(AriaRole.Textbox, new() { Name = "Ara", Exact = true });
             await search.FillAsync("ANSACTT00");
             await search.PressAsync("Enter");
+
+            await copyButtons.First.WaitForAsync(new LocatorWaitForOptions
+            {
+                State = WaitForSelectorState.Visible,
+                Timeout = 30_000
+            });
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return await GetNewestScreenPrefixAsync(copyButtons);
+    }
+
+    private static async Task<string> GetNewestScreenPrefixAsync(ILocator copyButtons)
+    {
+        var candidates = await copyButtons.AllAsync();
+        var prefixes = new List<(string Prefix, int Sequence)>();
+
+        foreach (var candidate in candidates)
+        {
+            var id = await candidate.GetAttributeAsync("id");
+            if (string.IsNullOrWhiteSpace(id))
+                continue;
+
+            var doubleSeparator = id.IndexOf("__", StringComparison.Ordinal);
+            var singleSeparator = id.IndexOf('_');
+            if (singleSeparator < 0 || doubleSeparator <= singleSeparator ||
+                !int.TryParse(id[(singleSeparator + 1)..doubleSeparator], out var sequence))
+            {
+                continue;
+            }
+
+            prefixes.Add((id[..doubleSeparator], sequence));
         }
 
-        await copyButton.WaitForAsync(new LocatorWaitForOptions
+        if (prefixes.Count == 0)
+            throw new CaniasAutomationException("Aktif ANSACTT00 ekranı belirlenemedi.");
+
+        return prefixes.MaxBy(item => item.Sequence).Prefix;
+    }
+
+    private static async Task SelectPlanRowAsync(
+        IPage page,
+        string screenPrefix,
+        int rowNumber,
+        CancellationToken cancellationToken)
+    {
+        var firstRowHeader = page.Locator(CaniasSelectors.PlanRowHeader(screenPrefix, 0));
+        await WaitForVisibleRowAsync(firstRowHeader, 1, cancellationToken);
+
+        var firstRowData = page.Locator(CaniasSelectors.PlanRowFirstCell(screenPrefix, 0));
+        await firstRowData.WaitForAsync(new LocatorWaitForOptions
         {
             State = WaitForSelectorState.Visible,
             Timeout = 30_000
         });
+
+        if (!await WaitForNonEmptyTextAsync(firstRowData, 1_500, cancellationToken))
+            await LoadPreviousWeekAsync(page, screenPrefix, cancellationToken);
+
+        var rowHeader = page.Locator(CaniasSelectors.PlanRowHeader(screenPrefix, rowNumber - 1));
+        await WaitForVisibleRowAsync(rowHeader, rowNumber, cancellationToken);
+
+        var rowData = page.Locator(CaniasSelectors.PlanRowFirstCell(screenPrefix, rowNumber - 1));
+        if (!await WaitForNonEmptyTextAsync(rowData, 30_000, cancellationToken))
+        {
+            throw new CaniasAutomationException(
+                $"{rowNumber}. satırda kopyalanabilecek kayıtlı bir plan bulunamadı.");
+        }
+
+        if (await rowHeader.CountAsync() != 1)
+            throw new CaniasAutomationException($"{rowNumber}. plan satırı benzersiz olarak bulunamadı.");
+
+        await rowHeader.ClickAsync();
         cancellationToken.ThrowIfCancellationRequested();
     }
 
-    private static async Task SelectPlanRowAsync(IPage page, int rowNumber, CancellationToken cancellationToken)
-    {
-        var row = page.Locator(CaniasSelectors.PlanRowCell(rowNumber - 1));
-        if (await row.CountAsync() != 1)
-            throw new CaniasAutomationException($"{rowNumber}. plan satırı bulunamadı.");
-
-        await row.ClickAsync();
-        cancellationToken.ThrowIfCancellationRequested();
-    }
-
-    private static async Task CopyOnceAsync(
+    internal static async Task LoadPreviousWeekAsync(
         IPage page,
-        WorkLocation workLocation,
+        string screenPrefix,
         CancellationToken cancellationToken)
     {
-        await page.Locator(CaniasSelectors.CopyButton).ClickAsync();
+        var previousWeek = page.Locator(CaniasSelectors.PreviousWeekButton(screenPrefix));
+        var search = page.Locator(CaniasSelectors.SearchButton(screenPrefix));
+        var weekNumber = page.Locator(CaniasSelectors.WeekNumber(screenPrefix));
+
+        if (await previousWeek.CountAsync() != 1 ||
+            await search.CountAsync() != 1 ||
+            await weekNumber.CountAsync() != 1)
+        {
+            throw new CaniasAutomationException("Önceki hafta planları açılamadı.");
+        }
+
+        var currentWeek = await weekNumber.InputValueAsync();
+        await previousWeek.ClickAsync();
+        await WaitForWeekChangeAsync(weekNumber, currentWeek, cancellationToken);
+        await search.ClickAsync();
+
+        var firstSavedPlan = page.Locator(CaniasSelectors.PlanRowFirstCell(screenPrefix, 0));
+        if (!await WaitForNonEmptyTextAsync(firstSavedPlan, 30_000, cancellationToken))
+        {
+            throw new CaniasAutomationException(
+                "Geçerli veya önceki haftada kopyalanabilecek kayıtlı bir plan bulunamadı.");
+        }
+    }
+
+    private static async Task WaitForWeekChangeAsync(
+        ILocator weekNumber,
+        string currentWeek,
+        CancellationToken cancellationToken)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+
+        while (DateTime.UtcNow < deadline)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var selectedWeek = await weekNumber.InputValueAsync();
+            if (!string.Equals(selectedWeek, currentWeek, StringComparison.Ordinal))
+            {
+                // Görünen değer önce değişiyor; Canias modeli yaklaşık yarım saniye sonra hazır.
+                await Task.Delay(600, cancellationToken);
+                return;
+            }
+
+            await Task.Delay(100, cancellationToken);
+        }
+
+        throw new CaniasAutomationException("Önceki hafta seçimi Canias formuna uygulanamadı.");
+    }
+
+    private static async Task WaitForVisibleRowAsync(
+        ILocator row,
+        int rowNumber,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        try
+        {
+            await row.WaitForAsync(new LocatorWaitForOptions
+            {
+                State = WaitForSelectorState.Visible,
+                Timeout = 30_000
+            });
+        }
+        catch (TimeoutException exception)
+        {
+            throw new CaniasAutomationException(
+                $"{rowNumber}. plan satırı 30 saniye içinde yüklenmedi.",
+                exception);
+        }
+    }
+
+    private static async Task<bool> WaitForNonEmptyTextAsync(
+        ILocator locator,
+        int timeoutMilliseconds,
+        CancellationToken cancellationToken)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMilliseconds);
+        while (DateTime.UtcNow < deadline)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (await locator.CountAsync() == 1 &&
+                await locator.IsVisibleAsync() &&
+                !string.IsNullOrWhiteSpace(await locator.InnerTextAsync()))
+            {
+                return true;
+            }
+
+            await Task.Delay(200, cancellationToken);
+        }
+
+        return false;
+    }
+
+    internal static async Task CopyOnceAsync(
+        IPage page,
+        string screenPrefix,
+        WorkLocation workLocation,
+        CancellationToken cancellationToken,
+        TimeSpan? selectionStabilityDuration = null)
+    {
+        await page.Locator(CaniasSelectors.CopyButton(screenPrefix)).ClickAsync();
 
         var warningOk = page.GetByRole(AriaRole.Button, new() { Name = "Tamam", Exact = true });
         try
@@ -141,17 +338,8 @@ public sealed class CaniasAutomationService(ILogger<CaniasAutomationService> log
             // Bazı Canias kurulumlarında bu uyarı gösterilmiyor.
         }
 
-        var workLocationSelect = page.Locator(CaniasSelectors.WorkLocation);
-        await workLocationSelect.WaitForAsync(new LocatorWaitForOptions
-        {
-            State = WaitForSelectorState.Visible,
-            Timeout = 15_000
-        });
-        await workLocationSelect.SelectOptionAsync(new SelectOptionValue
-        {
-            Label = workLocation == WorkLocation.Office ? "Ofiste" : "Uzaktan"
-        });
-        cancellationToken.ThrowIfCancellationRequested();
+        var workLocationSelect = page.Locator(CaniasSelectors.WorkLocation(screenPrefix));
+        await WaitForCopyFormAsync(page, workLocationSelect, cancellationToken);
 
         var dialog = page.Locator(CaniasSelectors.CopyDialog)
             .Filter(new LocatorFilterOptions { Has = workLocationSelect });
@@ -159,28 +347,281 @@ public sealed class CaniasAutomationService(ILogger<CaniasAutomationService> log
         if (await approve.CountAsync() != 1)
             throw new CaniasAutomationException("Aktivite Kopyala onay düğmesi bulunamadı.");
 
-        await approve.ClickAsync();
-        await workLocationSelect.WaitForAsync(new LocatorWaitForOptions
+        for (var approvalAttempt = 0; approvalAttempt <= 1; approvalAttempt++)
         {
-            State = WaitForSelectorState.Hidden,
-            Timeout = 30_000
-        });
+            await SelectWorkLocationAsync(
+                page,
+                workLocationSelect,
+                workLocation,
+                cancellationToken,
+                selectionStabilityDuration);
 
-        var resultOk = page.GetByRole(AriaRole.Button, new() { Name = "Tamam", Exact = true });
+            await approve.ClickAsync();
+            var result = await WaitForCopyResultAsync(page, workLocationSelect, cancellationToken);
+            if (result.Kind == CopyResultKind.Success)
+                return;
+
+            if (result.Kind == CopyResultKind.WorkLocationRequired && approvalAttempt == 0)
+            {
+                await workLocationSelect.WaitForAsync(new LocatorWaitForOptions
+                {
+                    State = WaitForSelectorState.Visible,
+                    Timeout = 10_000
+                });
+                continue;
+            }
+
+            throw new CaniasAutomationException(
+                result.Message ?? "Canias kopyalama işlemini reddetti.");
+        }
+    }
+
+    internal static async Task SelectWorkLocationAsync(
+        IPage page,
+        ILocator workLocationSelect,
+        WorkLocation workLocation,
+        CancellationToken cancellationToken,
+        TimeSpan? stabilityDuration = null)
+    {
+        var expectedWorkLocation = workLocation == WorkLocation.Office ? "Ofiste" : "Uzaktan";
+        var requiredStability = stabilityDuration ?? TimeSpan.FromSeconds(3);
+
+        for (var selectionAttempt = 0; selectionAttempt < 2; selectionAttempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // Canias önce CONTROLGAINFOCUS, sonra CONTROLCLICK Troia olayını bekliyor.
+            // Gerçek tıklama odağı sunucu modeline taşır; seçimden bir saniye sonraki
+            // ikinci tıklama da React bileşeninin seçili indeksi tekrar göndermesini sağlar.
+            await workLocationSelect.ClickAsync();
+            await page.Keyboard.PressAsync("Escape");
+            await Task.Delay(250, cancellationToken);
+            await workLocationSelect.SelectOptionAsync(
+                new SelectOptionValue { Label = expectedWorkLocation });
+
+            if (!await IsSelectionStableAsync(
+                    workLocationSelect,
+                    expectedWorkLocation,
+                    TimeSpan.FromMilliseconds(1_100),
+                    cancellationToken))
+            {
+                continue;
+            }
+
+            await workLocationSelect.ClickAsync();
+            await page.Keyboard.PressAsync("Escape");
+
+            if (await IsSelectionStableAsync(
+                    workLocationSelect,
+                    expectedWorkLocation,
+                    requiredStability,
+                    cancellationToken))
+            {
+                return;
+            }
+        }
+
+        throw new CaniasAutomationException(
+            $"{expectedWorkLocation} çalışma yeri Canias formuna kalıcı olarak uygulanamadı; işlem onaylanmadı.");
+    }
+
+    private static async Task<bool> IsSelectionStableAsync(
+        ILocator workLocationSelect,
+        string expectedWorkLocation,
+        TimeSpan stabilityDuration,
+        CancellationToken cancellationToken)
+    {
+        var deadline = DateTime.UtcNow.Add(stabilityDuration);
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (await workLocationSelect.CountAsync() != 1 ||
+                !await workLocationSelect.IsVisibleAsync())
+            {
+                return false;
+            }
+
+            var selectedOption = workLocationSelect.Locator("option:checked");
+            if (await selectedOption.CountAsync() != 1 ||
+                !string.Equals(
+                    (await selectedOption.InnerTextAsync()).Trim(),
+                    expectedWorkLocation,
+                    StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (DateTime.UtcNow >= deadline)
+                return true;
+
+            await Task.Delay(200, cancellationToken);
+        }
+    }
+
+    private static async Task<CopyResult> WaitForCopyResultAsync(
+        IPage page,
+        ILocator workLocationSelect,
+        CancellationToken cancellationToken)
+    {
+        var dialogs = page.Locator(CaniasSelectors.CopyDialog);
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+
+        while (DateTime.UtcNow < deadline)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            for (var index = await dialogs.CountAsync() - 1; index >= 0; index--)
+            {
+                var resultDialog = dialogs.Nth(index);
+                if (!await resultDialog.IsVisibleAsync())
+                    continue;
+
+                var dismiss = resultDialog.GetByRole(
+                    AriaRole.Button,
+                    new() { Name = "Tamam", Exact = true });
+                if (await dismiss.CountAsync() != 1)
+                    continue;
+
+                var resultText = await resultDialog.InnerTextAsync();
+                var succeeded = resultText.Contains(
+                    CaniasSelectors.CopySuccessText,
+                    StringComparison.OrdinalIgnoreCase);
+                var workLocationRequired = resultText.Contains(
+                    CaniasSelectors.WorkLocationRequiredText,
+                    StringComparison.OrdinalIgnoreCase);
+
+                await dismiss.ClickAsync();
+
+                if (succeeded)
+                {
+                    await CloseCompletedCopyFormAsync(resultDialog, workLocationSelect);
+                    return new CopyResult(CopyResultKind.Success);
+                }
+
+                await WaitForDialogToCloseAsync(resultDialog);
+                var summary = CleanDialogText(resultText);
+
+                if (workLocationRequired)
+                {
+                    return new CopyResult(
+                        CopyResultKind.WorkLocationRequired,
+                        "Çalışma yeri Canias formuna uygulanamadı; işlem onaylanmadı.");
+                }
+
+                return new CopyResult(
+                    CopyResultKind.Error,
+                    string.IsNullOrWhiteSpace(summary)
+                        ? "Canias kopyalama işlemini reddetti."
+                        : $"Canias kopyalama işlemini reddetti: {summary}");
+            }
+
+            await Task.Delay(200, cancellationToken);
+        }
+
+        throw new CaniasAutomationException(
+            "Canias, kopyalama onayından sonra 30 saniye içinde sonuç döndürmedi.");
+    }
+
+    private static async Task WaitForDialogToCloseAsync(ILocator resultDialog)
+    {
         try
         {
-            await resultOk.WaitForAsync(new LocatorWaitForOptions
+            await resultDialog.WaitForAsync(new LocatorWaitForOptions
             {
-                State = WaitForSelectorState.Visible,
-                Timeout = 2_000
+                State = WaitForSelectorState.Hidden,
+                Timeout = 10_000
             });
-            if (await resultOk.CountAsync() == 1)
-                await resultOk.ClickAsync();
         }
         catch (TimeoutException)
         {
-            // Başarılı kopyalamadan sonra her kurulum bilgi penceresi göstermiyor.
+            // Sonuç okunmuştur; Canias'ın pencere animasyonunun gecikmesi asıl hatayı değiştirmez.
         }
+    }
+
+    internal static string CleanDialogText(string dialogText)
+    {
+        var cleaned = Regex.Replace(
+            dialogText,
+            @"\bsentinel(?:Start|End)\b",
+            string.Empty,
+            RegexOptions.IgnoreCase);
+        cleaned = Regex.Replace(
+            cleaned,
+            @"\bT\s+BAS\s+\d+\s+(?:Error|Info|Warning)\b",
+            string.Empty,
+            RegexOptions.IgnoreCase);
+        cleaned = Regex.Replace(
+            cleaned,
+            @"\bTamam\b",
+            string.Empty,
+            RegexOptions.IgnoreCase);
+
+        return Regex.Replace(cleaned, @"\s+", " ").Trim();
+    }
+
+    private static async Task CloseCompletedCopyFormAsync(
+        ILocator resultDialog,
+        ILocator workLocationSelect)
+    {
+        try
+        {
+            await resultDialog.WaitForAsync(new LocatorWaitForOptions
+            {
+                State = WaitForSelectorState.Hidden,
+                Timeout = 10_000
+            });
+            await workLocationSelect.WaitForAsync(new LocatorWaitForOptions
+            {
+                State = WaitForSelectorState.Hidden,
+                Timeout = 10_000
+            });
+        }
+        catch (TimeoutException)
+        {
+            // Kayıt başarıyla eklenmiştir; Canias'ın pencereyi geç kapatması sonucu değiştirmez.
+        }
+    }
+
+    private static async Task WaitForCopyFormAsync(
+        IPage page,
+        ILocator workLocationSelect,
+        CancellationToken cancellationToken)
+    {
+        var errorDialog = page.Locator(CaniasSelectors.CopyDialog).Filter(new LocatorFilterOptions
+        {
+            HasText = "Error ("
+        });
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+
+        while (DateTime.UtcNow < deadline)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (await workLocationSelect.CountAsync() == 1 && await workLocationSelect.IsVisibleAsync())
+                return;
+
+            if (await errorDialog.CountAsync() == 1 && await errorDialog.IsVisibleAsync())
+            {
+                var errorText = await errorDialog.InnerTextAsync();
+                var dismiss = errorDialog.GetByRole(AriaRole.Button, new() { Name = "Tamam", Exact = true });
+                if (await dismiss.CountAsync() == 1)
+                    await dismiss.ClickAsync();
+
+                if (errorText.Contains("Kayıtlı operasyon bulunamadı", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new CaniasAutomationException(
+                        "Seçilen satır kayıtlı bir plan değil; kaydedilmemiş plan kopyalanamaz.");
+                }
+
+                throw new CaniasAutomationException("Canias kopyalama işlemini reddetti.");
+            }
+
+            await Task.Delay(200, cancellationToken);
+        }
+
+        throw new CaniasAutomationException("Aktivite Kopyala formu 15 saniye içinde açılmadı.");
     }
 
     private static async Task EnsureBrowserAsync(CancellationToken cancellationToken)
@@ -203,6 +644,15 @@ public sealed class CaniasAutomationService(ILogger<CaniasAutomationService> log
             BrowserInstallLock.Release();
         }
     }
+
+    private enum CopyResultKind
+    {
+        Success,
+        WorkLocationRequired,
+        Error
+    }
+
+    private sealed record CopyResult(CopyResultKind Kind, string? Message = null);
 }
 
 public sealed class CaniasAutomationException(string message, Exception? innerException = null)
