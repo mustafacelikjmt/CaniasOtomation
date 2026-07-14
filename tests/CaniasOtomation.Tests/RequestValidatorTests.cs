@@ -65,6 +65,7 @@ public sealed class RequestValidatorTests
             "div[id^='ANSACTT00_503__'][id*='OPRLIST--2-_1']",
             CaniasSelectors.PlanRowFirstCell(screen, 2));
         Assert.Equal("input[id^='ANSACTT00_503__'][id$='SCWEEK']", CaniasSelectors.WeekNumber(screen));
+        Assert.Equal("DOĞRU PROJE ADIMINI", CaniasSelectors.CopyWarningText);
         Assert.Equal("Eklendi, Listeyi yenileyiniz.", CaniasSelectors.CopySuccessText);
         Assert.Equal(".top-bar-usermenu .ant-dropdown-trigger", CaniasSelectors.UserMenuTrigger);
         Assert.Equal("Çıkmak istediğinize emin misiniz?", CaniasSelectors.LogoutConfirmationText);

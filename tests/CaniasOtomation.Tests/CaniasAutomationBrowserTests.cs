@@ -132,6 +132,24 @@ public sealed class CaniasAutomationBrowserTests : IAsyncLifetime
         Assert.False(await page.Locator("#resultDialog").IsVisibleAsync());
     }
 
+    [Theory]
+    [InlineData("delayedWarning")]
+    [InlineData("noWarning")]
+    public async Task CopyOnce_HandlesDelayedOrMissingWarning(string mode)
+    {
+        var page = await CreateFixturePageAsync(mode);
+
+        await CaniasAutomationService.CopyOnceAsync(
+            page,
+            ScreenPrefix,
+            WorkLocation.Office,
+            CancellationToken.None,
+            TimeSpan.FromMilliseconds(100));
+
+        Assert.Equal(1, await FixtureNumberAsync(page, "approveCount"));
+        Assert.Equal(1, await FixtureNumberAsync(page, "successCount"));
+    }
+
     [Fact]
     public async Task LoadPreviousWeek_WaitsForCaniasModelBeforeSearching()
     {
@@ -343,18 +361,32 @@ public sealed class CaniasAutomationBrowserTests : IAsyncLifetime
             });
 
             copy.addEventListener('click', () => {
+              if (window.fixture.mode === 'noWarning') {
+                openCopyForm();
+                return;
+              }
+
+              if (window.fixture.mode === 'delayedWarning') {
+                setTimeout(() => { warning.hidden = false; }, 750);
+                return;
+              }
+
               warning.hidden = false;
             });
 
             warningOk.addEventListener('click', () => {
               warning.hidden = true;
+              openCopyForm();
+            });
+
+            function openCopyForm() {
               copyDialog.hidden = false;
               workLocation.value = '4';
               window.fixture.modelReady = false;
               window.fixture.focusReady = false;
               window.fixture.lastChangeWhen = 0;
               clearTimeout(window.fixture.modelResetTimer);
-            });
+            }
 
             workLocation.addEventListener('focus', () => {
               setTimeout(() => { window.fixture.focusReady = true; }, 500);

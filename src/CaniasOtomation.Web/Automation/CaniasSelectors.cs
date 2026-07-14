@@ -8,6 +8,7 @@ public static class CaniasSelectors
     public const string CopyDialog = "[role='dialog']";
     public const string DialogOkButton = "button[id$='OK']";
     public const string DialogCancelButton = "button[id$='CANCEL']";
+    public const string CopyWarningText = "DOĞRU PROJE ADIMINI";
     public const string CopySuccessText = "Eklendi, Listeyi yenileyiniz.";
     public const string WorkLocationRequiredText = "ÇALIŞMA YERİNİ SEÇİNİZ";
     public const string UserMenuTrigger = ".top-bar-usermenu .ant-dropdown-trigger";

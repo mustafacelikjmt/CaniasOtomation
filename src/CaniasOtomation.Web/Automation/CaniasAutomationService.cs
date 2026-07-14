@@ -33,6 +33,7 @@ public sealed class CaniasAutomationService(
         page.SetDefaultNavigationTimeout(45_000);
         var sessionStarted = false;
         Exception? operationFailure = null;
+        var currentStage = "Canias giriş sayfasını açma";
 
         try
         {
@@ -43,18 +44,27 @@ public sealed class CaniasAutomationService(
             });
             cancellationToken.ThrowIfCancellationRequested();
 
+            currentStage = "Canias oturumu açma";
             await LoginAsync(page, work.Credentials, cancellationToken);
             sessionStarted = true;
+            currentStage = "açık oturum uyarısını kapatma";
             await DismissExistingSessionWarningAsync(page, cancellationToken);
             report(0, "ANSACTT00 ekranı açılıyor");
+            currentStage = "ANSACTT00 ekranını açma";
             var screenPrefix = await OpenPlanScreenAsync(page, cancellationToken);
+            currentStage = $"{work.RowNumber}. plan satırını seçme";
             await SelectPlanRowAsync(page, screenPrefix, work.RowNumber, cancellationToken);
 
             for (var copy = 1; copy <= work.CopyCount; copy++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 report(copy - 1, $"{copy}/{work.CopyCount}: Aktivite kopyalama formu açılıyor");
-                await CopyOnceAsync(page, screenPrefix, work.WorkLocation, cancellationToken);
+                await CopyOnceAsync(
+                    page,
+                    screenPrefix,
+                    work.WorkLocation,
+                    cancellationToken,
+                    reportStage: stage => currentStage = $"{copy}/{work.CopyCount}: {stage}");
                 report(copy, $"{copy}/{work.CopyCount}: Kopyalama tamamlandı");
             }
         }
@@ -66,15 +76,18 @@ public sealed class CaniasAutomationService(
         catch (PlaywrightException exception)
         {
             var wrappedException = new CaniasAutomationException(
-                "Canias arayüzünde beklenen alan bulunamadı veya işlem zaman aşımına uğradı.", exception);
+                $"Canias'ta \"{currentStage}\" adımındaki ekran öğesi bulunamadı veya zaman aşımına uğradı.",
+                exception);
+            logger.LogWarning(exception, "Canias otomasyonu {Stage} adımında başarısız oldu.", currentStage);
             operationFailure = wrappedException;
             throw wrappedException;
         }
         catch (TimeoutException exception)
         {
             var wrappedException = new CaniasAutomationException(
-                "Canias arayüzündeki bir işlem zaman aşımına uğradı.",
+                $"Canias'ta \"{currentStage}\" adımı zaman aşımına uğradı.",
                 exception);
+            logger.LogWarning(exception, "Canias otomasyonu {Stage} adımında zaman aşımına uğradı.", currentStage);
             operationFailure = wrappedException;
             throw wrappedException;
         }
@@ -426,27 +439,15 @@ public sealed class CaniasAutomationService(
         string screenPrefix,
         WorkLocation workLocation,
         CancellationToken cancellationToken,
-        TimeSpan? selectionStabilityDuration = null)
+        TimeSpan? selectionStabilityDuration = null,
+        Action<string>? reportStage = null)
     {
+        reportStage?.Invoke("Plan Kopyala düğmesine basma");
         await page.Locator(CaniasSelectors.CopyButton(screenPrefix)).ClickAsync();
 
-        var warningOk = page.GetByRole(AriaRole.Button, new() { Name = "Tamam", Exact = true });
-        try
-        {
-            await warningOk.WaitForAsync(new LocatorWaitForOptions
-            {
-                State = WaitForSelectorState.Visible,
-                Timeout = 5_000
-            });
-            await warningOk.ClickAsync();
-        }
-        catch (TimeoutException)
-        {
-            // Bazı Canias kurulumlarında bu uyarı gösterilmiyor.
-        }
-
         var workLocationSelect = page.Locator(CaniasSelectors.WorkLocation(screenPrefix));
-        await WaitForCopyFormAsync(page, workLocationSelect, cancellationToken);
+        reportStage?.Invoke("Aktivite Kopyala formunu açma");
+        await WaitForCopyFormAsync(page, workLocationSelect, cancellationToken, reportStage);
 
         var dialog = page.Locator(CaniasSelectors.CopyDialog)
             .Filter(new LocatorFilterOptions { Has = workLocationSelect });
@@ -456,6 +457,7 @@ public sealed class CaniasAutomationService(
 
         for (var approvalAttempt = 0; approvalAttempt <= 1; approvalAttempt++)
         {
+            reportStage?.Invoke("çalışma yerini seçme ve doğrulama");
             await SelectWorkLocationAsync(
                 page,
                 workLocationSelect,
@@ -463,7 +465,9 @@ public sealed class CaniasAutomationService(
                 cancellationToken,
                 selectionStabilityDuration);
 
+            reportStage?.Invoke("Aktivite Kopyala işlemini onaylama");
             await approve.ClickAsync();
+            reportStage?.Invoke("Canias kopyalama sonucunu bekleme");
             var result = await WaitForCopyResultAsync(page, workLocationSelect, cancellationToken);
             if (result.Kind == CopyResultKind.Success)
                 return;
@@ -694,8 +698,13 @@ public sealed class CaniasAutomationService(
     private static async Task WaitForCopyFormAsync(
         IPage page,
         ILocator workLocationSelect,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<string>? reportStage)
     {
+        var warningDialog = page.Locator(CaniasSelectors.CopyDialog).Filter(new LocatorFilterOptions
+        {
+            HasText = CaniasSelectors.CopyWarningText
+        });
         var errorDialog = page.Locator(CaniasSelectors.CopyDialog).Filter(new LocatorFilterOptions
         {
             HasText = "Error ("
@@ -708,6 +717,39 @@ public sealed class CaniasAutomationService(
 
             if (await workLocationSelect.CountAsync() == 1 && await workLocationSelect.IsVisibleAsync())
                 return;
+
+            if (await warningDialog.CountAsync() == 1 && await warningDialog.IsVisibleAsync())
+            {
+                reportStage?.Invoke("plan kopyalama uyarısını onaylama");
+                var warningOk = warningDialog.GetByRole(
+                    AriaRole.Button,
+                    new() { Name = "Tamam", Exact = true });
+                if (await warningOk.CountAsync() != 1)
+                    throw new CaniasAutomationException("Plan kopyalama uyarısının onay düğmesi bulunamadı.");
+
+                // Canias, uyarı ilk göründüğünde Ant Design düğmesini birkaç kez yeniden
+                // render ediyor. Hemen tıklamak öğenin sürekli DOM'dan ayrılmasına yol açıyor.
+                await Task.Delay(750, cancellationToken);
+                if (!await warningDialog.IsVisibleAsync())
+                    continue;
+
+                try
+                {
+                    await warningOk.ClickAsync(new LocatorClickOptions { Timeout = 5_000 });
+                }
+                catch (TimeoutException)
+                {
+                    if (!await warningDialog.IsVisibleAsync())
+                        continue;
+
+                    // Bu yalnızca kayıt oluşturmayan bilgilendirme penceresini onaylar.
+                    // Ant düğmesi kararlılık kontrolü sırasında yeniden çizilirse React
+                    // click olayını mevcut düğmeye doğrudan göndererek güvenli biçimde geç.
+                    await warningOk.DispatchEventAsync("click");
+                }
+
+                continue;
+            }
 
             if (await errorDialog.CountAsync() == 1 && await errorDialog.IsVisibleAsync())
             {
