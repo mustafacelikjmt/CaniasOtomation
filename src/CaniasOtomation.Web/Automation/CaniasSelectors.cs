@@ -10,6 +10,8 @@ public static class CaniasSelectors
     public const string DialogCancelButton = "button[id$='CANCEL']";
     public const string CopySuccessText = "Eklendi, Listeyi yenileyiniz.";
     public const string WorkLocationRequiredText = "ÇALIŞMA YERİNİ SEÇİNİZ";
+    public const string UserMenuTrigger = ".top-bar-usermenu .ant-dropdown-trigger";
+    public const string LogoutConfirmationText = "Çıkmak istediğinize emin misiniz?";
 
     public static string CopyButton(string screenPrefix) =>
         $"button[id^='{screenPrefix}__'][id$='COPY']";

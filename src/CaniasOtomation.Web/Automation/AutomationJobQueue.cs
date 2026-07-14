@@ -117,7 +117,10 @@ public sealed class AutomationJobQueue(
             }
         }
 
-        public void Complete() => Set(AutomationJobState.Completed, "Tüm kopyalamalar tamamlandı", finish: true);
+        public void Complete() => Set(
+            AutomationJobState.Completed,
+            "Tüm kopyalamalar tamamlandı ve Canias oturumu kapatıldı",
+            finish: true);
         public void Cancel() => Set(AutomationJobState.Cancelled, "İş iptal edildi", finish: true);
         public void Fail(string message) => Set(AutomationJobState.Failed, message, finish: true);
         public void ClearSensitiveData() => _work = null;

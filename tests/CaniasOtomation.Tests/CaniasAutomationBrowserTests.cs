@@ -148,6 +148,50 @@ public sealed class CaniasAutomationBrowserTests : IAsyncLifetime
         Assert.Equal(1, await FixtureNumberAsync(page, "searchCount"));
     }
 
+    [Fact]
+    public async Task LogoutAsync_ConfirmsExitAndWaitsForLoginForm()
+    {
+        var page = await CreateFixturePageAsync("success");
+
+        await CaniasAutomationService.LogoutAsync(page, TimeSpan.FromSeconds(1));
+
+        Assert.True(await page.Locator(CaniasSelectors.Username).IsVisibleAsync());
+        Assert.Equal(1, await FixtureNumberAsync(page, "logoutCount"));
+        Assert.Equal(0, await FixtureNumberAsync(page, "logoutCancelCount"));
+    }
+
+    [Fact]
+    public async Task LogoutAsync_WhenLoginFormIsAlreadyVisible_DoesNotOpenUserMenu()
+    {
+        var page = await CreateFixturePageAsync("success");
+        await page.EvaluateAsync(
+            """
+            () => {
+              document.querySelector('#sessionShell').hidden = true;
+              document.querySelector('#username').hidden = false;
+            }
+            """);
+
+        await CaniasAutomationService.LogoutAsync(page, TimeSpan.FromSeconds(1));
+
+        Assert.Equal(0, await FixtureNumberAsync(page, "userMenuOpenCount"));
+        Assert.Equal(0, await FixtureNumberAsync(page, "logoutCount"));
+    }
+
+    [Fact]
+    public async Task LogoutAsync_WhenLoginFormDoesNotReturn_ReportsFailure()
+    {
+        var page = await CreateFixturePageAsync("logoutStalls");
+
+        var exception = await Assert.ThrowsAsync<CaniasAutomationException>(() =>
+            CaniasAutomationService.LogoutAsync(page, TimeSpan.FromMilliseconds(100)));
+
+        Assert.Equal(
+            "Canias çıkış işlemi tamamlanamadı veya giriş ekranına dönüş doğrulanamadı.",
+            exception.Message);
+        Assert.Equal(1, await FixtureNumberAsync(page, "logoutCount"));
+    }
+
     private async Task<IPage> CreateFixturePageAsync(string mode)
     {
         var page = await _browser.NewPageAsync();
@@ -172,6 +216,24 @@ public sealed class CaniasAutomationBrowserTests : IAsyncLifetime
         <!doctype html>
         <html lang="tr">
         <body>
+          <input id="username" hidden>
+          <section id="sessionShell">
+            <div class="top-bar-usermenu">
+              <button class="ant-dropdown-trigger">Kullanıcı</button>
+            </div>
+            <ul id="userMenu" hidden>
+              <li id="logoutMenuItem" role="menuitem">Çıkış</li>
+            </ul>
+          </section>
+
+          <div id="logoutConfirm" role="dialog" hidden>
+            <div>sentinelStart</div>
+            <div>Çıkmak istediğinize emin misiniz?</div>
+            <button id="logout-cancel">Cancel</button>
+            <button id="logout-ok">OK</button>
+            <div>sentinelEnd</div>
+          </div>
+
           <button id="ANSACTT00_1__BASIC_COPY">Plan Kopyala</button>
           <input id="ANSACTT00_1__BASIC_SCWEEK" value="29">
           <button id="ANSACTT00_1__BASIC_BTNCALCWEEKPRE">Önceki Hafta</button>
@@ -216,9 +278,20 @@ public sealed class CaniasAutomationBrowserTests : IAsyncLifetime
               modelResetTimer: 0,
               workLocationRequestCount: 0,
               modelWeek: '29',
-              searchCount: 0
+              searchCount: 0,
+              userMenuOpenCount: 0,
+              logoutCount: 0,
+              logoutCancelCount: 0
             };
 
+            const username = document.querySelector('#username');
+            const sessionShell = document.querySelector('#sessionShell');
+            const userMenuTrigger = document.querySelector('.top-bar-usermenu .ant-dropdown-trigger');
+            const userMenu = document.querySelector('#userMenu');
+            const logoutMenuItem = document.querySelector('#logoutMenuItem');
+            const logoutConfirm = document.querySelector('#logoutConfirm');
+            const logoutCancel = document.querySelector('#logout-cancel');
+            const logoutOk = document.querySelector('#logout-ok');
             const copy = document.querySelector("button[id$='COPY']");
             const weekNumber = document.querySelector("input[id$='SCWEEK']");
             const previousWeek = document.querySelector("button[id$='BTNCALCWEEKPRE']");
@@ -233,6 +306,31 @@ public sealed class CaniasAutomationBrowserTests : IAsyncLifetime
             const resultKind = document.querySelector('#resultKind');
             const resultMessage = document.querySelector('#resultMessage');
             const resultOk = document.querySelector('#result-ok');
+
+            userMenuTrigger.addEventListener('click', () => {
+              window.fixture.userMenuOpenCount++;
+              userMenu.hidden = false;
+            });
+
+            logoutMenuItem.addEventListener('click', () => {
+              userMenu.hidden = true;
+              logoutConfirm.hidden = false;
+            });
+
+            logoutCancel.addEventListener('click', () => {
+              window.fixture.logoutCancelCount++;
+              logoutConfirm.hidden = true;
+            });
+
+            logoutOk.addEventListener('click', () => {
+              window.fixture.logoutCount++;
+              logoutConfirm.hidden = true;
+              if (window.fixture.mode === 'logoutStalls') {
+                return;
+              }
+              sessionShell.hidden = true;
+              username.hidden = false;
+            });
 
             previousWeek.addEventListener('click', () => {
               weekNumber.value = '28';

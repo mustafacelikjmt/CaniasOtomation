@@ -31,6 +31,8 @@ public sealed class CaniasAutomationService(
         var page = await context.NewPageAsync();
         page.SetDefaultTimeout(20_000);
         page.SetDefaultNavigationTimeout(45_000);
+        var sessionStarted = false;
+        Exception? operationFailure = null;
 
         try
         {
@@ -42,6 +44,8 @@ public sealed class CaniasAutomationService(
             cancellationToken.ThrowIfCancellationRequested();
 
             await LoginAsync(page, work.Credentials, cancellationToken);
+            sessionStarted = true;
+            await DismissExistingSessionWarningAsync(page, cancellationToken);
             report(0, "ANSACTT00 ekranı açılıyor");
             var screenPrefix = await OpenPlanScreenAsync(page, cancellationToken);
             await SelectPlanRowAsync(page, screenPrefix, work.RowNumber, cancellationToken);
@@ -54,23 +58,58 @@ public sealed class CaniasAutomationService(
                 report(copy, $"{copy}/{work.CopyCount}: Kopyalama tamamlandı");
             }
         }
-        catch (CaniasAutomationException)
+        catch (CaniasAutomationException exception)
         {
+            operationFailure = exception;
             throw;
         }
         catch (PlaywrightException exception)
         {
-            throw new CaniasAutomationException(
+            var wrappedException = new CaniasAutomationException(
                 "Canias arayüzünde beklenen alan bulunamadı veya işlem zaman aşımına uğradı.", exception);
+            operationFailure = wrappedException;
+            throw wrappedException;
         }
         catch (TimeoutException exception)
         {
-            throw new CaniasAutomationException(
+            var wrappedException = new CaniasAutomationException(
                 "Canias arayüzündeki bir işlem zaman aşımına uğradı.",
                 exception);
+            operationFailure = wrappedException;
+            throw wrappedException;
+        }
+        catch (Exception exception)
+        {
+            operationFailure = exception;
+            throw;
         }
         finally
         {
+            if (sessionStarted)
+            {
+                try
+                {
+                    if (operationFailure is null)
+                        report(work.CopyCount, "Canias oturumu kapatılıyor");
+
+                    await LogoutAsync(page);
+                    logger.LogInformation("Otomasyonun açtığı Canias oturumu kapatıldı.");
+                }
+                catch (Exception logoutException) when (operationFailure is not null)
+                {
+                    logger.LogWarning(
+                        logoutException,
+                        "Başarısız otomasyon işinden sonra Canias oturumu kapatılamadı.");
+                }
+                catch (Exception logoutException)
+                {
+                    throw new CaniasAutomationException(
+                        "Plan kopyalama tamamlandı ancak Canias oturumu kapatılamadı. " +
+                        "Aynı planı yeniden kopyalamayın; Canias oturumunu manuel kapatın.",
+                        logoutException);
+                }
+            }
+
             logger.LogInformation("Canias otomasyon tarayıcısı kapatıldı.");
         }
     }
@@ -86,7 +125,12 @@ public sealed class CaniasAutomationService(
 
         await page.GetByRole(AriaRole.Button, new() { Name = "Oturumu Başlat", Exact = true }).ClickAsync();
         await page.WaitForURLAsync("**/session", new PageWaitForURLOptions { Timeout = 45_000 });
+    }
 
+    private static async Task DismissExistingSessionWarningAsync(
+        IPage page,
+        CancellationToken cancellationToken)
+    {
         var existingSessionDialog = page.Locator(CaniasSelectors.CopyDialog).Filter(new LocatorFilterOptions
         {
             HasText = "Bu sunucuya zaten bağlısınız"
@@ -121,6 +165,69 @@ public sealed class CaniasAutomationService(
         }
 
         cancellationToken.ThrowIfCancellationRequested();
+    }
+
+    internal static async Task LogoutAsync(IPage page, TimeSpan? completionTimeout = null)
+    {
+        if (page.IsClosed)
+            throw new CaniasAutomationException("Canias sayfası kapandığı için oturum kapatma doğrulanamadı.");
+
+        var loginForm = page.Locator(CaniasSelectors.Username);
+        if (await loginForm.CountAsync() == 1 && await loginForm.IsVisibleAsync())
+            return;
+
+        try
+        {
+            var userMenu = page.Locator(CaniasSelectors.UserMenuTrigger);
+            await userMenu.WaitForAsync(new LocatorWaitForOptions
+            {
+                State = WaitForSelectorState.Visible,
+                Timeout = 10_000
+            });
+            await userMenu.ClickAsync();
+
+            var logout = page.GetByRole(
+                AriaRole.Menuitem,
+                new() { Name = "Çıkış", Exact = true }).Last;
+            await logout.WaitForAsync(new LocatorWaitForOptions
+            {
+                State = WaitForSelectorState.Visible,
+                Timeout = 5_000
+            });
+            await logout.ClickAsync();
+
+            var confirmation = page.Locator(CaniasSelectors.CopyDialog)
+                .Filter(new LocatorFilterOptions { HasText = CaniasSelectors.LogoutConfirmationText })
+                .Last;
+            await confirmation.WaitForAsync(new LocatorWaitForOptions
+            {
+                State = WaitForSelectorState.Visible,
+                Timeout = 5_000
+            });
+
+            var confirm = confirmation.GetByRole(
+                AriaRole.Button,
+                new() { Name = "OK", Exact = true });
+            if (await confirm.CountAsync() != 1)
+                throw new CaniasAutomationException("Canias çıkış onayı bulunamadı.");
+
+            await confirm.ClickAsync();
+            await loginForm.WaitForAsync(new LocatorWaitForOptions
+            {
+                State = WaitForSelectorState.Visible,
+                Timeout = (float)(completionTimeout ?? TimeSpan.FromSeconds(30)).TotalMilliseconds
+            });
+        }
+        catch (CaniasAutomationException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is PlaywrightException or TimeoutException)
+        {
+            throw new CaniasAutomationException(
+                "Canias çıkış işlemi tamamlanamadı veya giriş ekranına dönüş doğrulanamadı.",
+                exception);
+        }
     }
 
     private static async Task<string> OpenPlanScreenAsync(IPage page, CancellationToken cancellationToken)
