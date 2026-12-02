@@ -10,7 +10,7 @@ public sealed class CaniasAutomationBrowserTests : IAsyncLifetime
     private IPlaywright _playwright = null!;
     private IBrowser _browser = null!;
 
-    public async Task InitializeAsync()
+    public async ValueTask InitializeAsync()
     {
         _playwright = await Playwright.CreateAsync();
 
@@ -33,7 +33,7 @@ public sealed class CaniasAutomationBrowserTests : IAsyncLifetime
         }
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         await _browser.CloseAsync();
         _playwright.Dispose();
